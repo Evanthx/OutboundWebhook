@@ -14,7 +14,7 @@ The sample exercises:
 - A Nexus operation backed by a Temporal workflow (`temporalnexus.NewWorkflowRunOperation`).
 - An activity that performs a configurable HTTP request and returns a structured response.
 - Error classification into actionable categories (rate-limited / user-facing / transient-maintainer).
-- Rate-limit handling with an in-process set, a workflow Sleep loop, and signal-based early wake.
+- Rate-limit handling with an in-process TTL (expiring) cache, a workflow wait/retry loop, and signal-based early wake on success.
 - A caller workflow in a second namespace that invokes the operation asynchronously and waits for completion.
 
 ## Module & naming
@@ -23,7 +23,8 @@ The sample exercises:
 - Nexus service name: `outbound-webhook-service`
 - Nexus operation name: `invoke-webhook`
 - Nexus endpoint name: `outbound-webhook-endpoint`
-- Signal name (early wake): `rate-limit-wake`
+- Rate-limit cache TTL / workflow wait window: one minute
+- Wake signal (early wake on success): `rate-limit-wake`
 
 ## Topology (two namespaces)
 
@@ -40,12 +41,12 @@ The endpoint `outbound-webhook-endpoint` targets `webhook-handler-namespace` /
 ```
 OutboundWebhook/
   go.mod  README.md
-  service/webhook.go        # contracts: names, WebhookRequest, WebhookResponse, error types, signal name
+  service/webhook.go        # contracts: names, WebhookRequest, WebhookResponse, error categories, wake signal
   handler/
-    ratelimiter.go          # in-process manager: limited-set + waiters map + worker's client
-    activities.go           # DoWebhookRequest, CheckRateLimited, MarkRateLimited, ClearRateLimit
+    ratelimiter.go          # in-process TTL rate-limit cache + waiters (unexported limiter)
+    activities.go           # DoWebhookRequest — the SINGLE activity; owns the TTL cache (check + call + mark/clear + wake) + categorize
     operations.go           # Nexus operation registration
-    workflow.go             # WebhookWorkflow (rate-limit + retry + wake loop)
+    workflow.go             # WebhookWorkflow (rate-limit wait/retry loop with early wake)
     worker/main.go
   caller/
     workflow.go             # CallWebhookWorkflow (async Nexus invoke + wait)
@@ -87,7 +88,7 @@ three actionable categories:
 
 | Category (ApplicationError Type) | Triggers | Retryable? | Audience | Workflow action |
 |---|---|---|---|---|
-| `RateLimited` | HTTP 429 (or `Retry-After`) | special | — | mark set, wait-with-wake, retry |
+| `RateLimited` | HTTP 429, or a live TTL-cache entry for the key | special | — | wait one window, retry |
 | `UserError` | 401, 403, 400, 404, 422 | no | end user (creds/request) | fail fast, surface to caller |
 | `Transient` | 5xx, 408, network/timeout | yes | maintainer (would page) | activity RetryPolicy retries; propagate if exhausted |
 | (success) | 2xx | — | — | return `WebhookResponse` |
@@ -97,74 +98,99 @@ workflow immediately. `Transient` stays retryable so the activity RetryPolicy
 handles it natively; if retries are exhausted the error propagates to the
 workflow as a maintainer-facing failure.
 
-## Rate-limit manager (`handler/ratelimiter.go`) — in-process
+## Rate-limit cache (`handler/ratelimiter.go`) — in-process, TTL
 
-Package singleton in the handler worker, mutex-guarded:
+Package-level, mutex-guarded, TTL-based expiring cache. A key is "limited" until its
+entry expires (one-minute TTL); entries are evicted lazily on access. It also tracks
+the workflows waiting on each key, so a successful call can wake them early.
 
 ```go
-type manager struct {
+const rateLimitWindow = time.Minute
+
+type limiter struct {
     mu      sync.Mutex
-    limited map[string]bool       // key = url + "|" + identity
-    waiters map[string][]string   // key -> waiting workflow IDs
-    client  client.Client         // worker's client, used to send wake signals
+    ttl     time.Duration
+    until   map[string]time.Time // key -> expiry time
+    waiters map[string][]string  // key -> workflow IDs waiting to retry
 }
 ```
 
 - `key = url + "|" + identity`, where identity = Username, else APIKey, else `"anon"`.
-- Reached only through activities, never from workflow code (keeps the workflow deterministic).
+- `limited(key, now) bool` (true iff a live entry exists; evicts if expired),
+  `mark(key, now, waiterID)` (starts a TTL window + registers a waiter, used on 429),
+  `wait(key, waiterID)` (registers a waiter without extending the window, used when
+  gating a still-live entry), `clear(key) []string` (removes entry + waiters, returns
+  the waiter IDs to signal).
+- `now` is passed in so the cache is deterministically unit-testable; the activity
+  passes `time.Now()` (fine — it's activity code, never touched by the workflow).
+- The Temporal client used to send `rate-limit-wake` signals lives on `Activities`
+  (`Activities{lim *limiter; tc client.Client}`), so the limiter stays pure in-memory.
 - Known limitation (documented in README): state is per-process — lost on worker
   restart and not shared across multiple handler workers. Acceptable for this
   single-worker demo.
 
-Activity surface over the manager:
-- `CheckRateLimited(key) bool` — is this key currently throttled?
-- `MarkRateLimited(key, workflowID)` — add key to the set and enqueue the caller as a waiter.
-- `ClearRateLimit(key)` — remove the key and signal every waiter on it with `rate-limit-wake`.
+## Single activity owns the cache
+
+There is exactly **one** activity, `DoWebhookRequest`, which owns all cache interaction:
+
+```go
+func (a *Activities) DoWebhookRequest(
+    ctx context.Context, req WebhookRequest, waiterID string,
+) (WebhookResponse, error)
+```
+
+Every invocation:
+- If the key has a **live cache entry**, register `waiterID` and return a non-retryable
+  `RateLimited` error **without** making the HTTP call (and log it).
+- Otherwise make one HTTP attempt: **2xx** clears any entry and signals the key's waiters
+  (`rate-limit-wake`) to wake early; **429** caches the key for the TTL (registering
+  `waiterID`) and returns non-retryable `RateLimited`; other 4xx → non-retryable
+  `UserError`; 5xx/408/transport → retryable `Transient`.
+
+`waiterID` is the calling workflow's execution ID, recorded so a later success on the
+same key can signal it.
 
 ## `WebhookWorkflow` control loop (handler)
 
+The workflow runs the single activity once per iteration and reacts to the category;
+all cache logic lives in the activity:
+
 ```
 myID = workflow.GetInfo().WorkflowExecution.ID
-key  = rateLimitKey(req)
-for attempt := 0; attempt < maxAttempts (~10); {
-    if CheckRateLimited(key):
-        MarkRateLimited(key, myID)
-        waitWithWake(1 min, wakeChan)   // Selector: timer vs rate-limit-wake signal
-        continue                        // re-check before calling
-    resp, err := DoWebhookRequest(req)  // RetryPolicy handles Transient
+for attempt := 0; attempt < maxAttempts (~10); attempt++ {
+    resp, err := DoWebhookRequest(req, myID)  // one activity: cache check + call + mark/clear
     switch classify(err) {
     case success:
-        ClearRateLimit(key)             // remove key + wake waiters
         return resp
-    case RateLimited:
-        MarkRateLimited(key, myID)
-        waitWithWake(1 min, wakeChan)
-        continue
+    case RateLimited:                     // gated by a live cache entry, or a fresh 429
+        waitWithWake(rateLimitWindow, wakeChan)  // durable timer, woken early by a success
+        continue                          // next attempt re-probes (cache now likely empty)
     case UserError:
-        return err                      // non-retryable, end-user-facing
+        return err                        // non-retryable, end-user-facing
     case Transient:
-        return err                      // retries exhausted, maintainer-facing
+        return err                        // maintainer-facing
     }
 }
 return maintainerError("rate-limit retries exhausted")
 ```
 
-`waitWithWake` implementation:
+`waitWithWake` races a one-window timer against the `rate-limit-wake` signal channel
+via a `workflow.Selector`, cancelling the timer on exit. Because one live entry blocks
+every caller for its TTL, the endpoint is probed at most about **once per window**
+regardless of how many callers wait: when the entry expires, whichever caller wakes next
+re-probes; another 429 re-caches it for the next window.
 
-```go
-func waitWithWake(ctx workflow.Context, d time.Duration, wake workflow.ReceiveChannel) {
-    timerCtx, cancelTimer := workflow.WithCancel(ctx)
-    defer cancelTimer()
-    timer := workflow.NewTimer(timerCtx, d)
-    sel := workflow.NewSelector(ctx)
-    sel.AddFuture(timer, func(workflow.Future) {})
-    sel.AddReceive(wake, func(c workflow.ReceiveChannel, _ bool) { c.Receive(ctx, nil) })
-    sel.Select(ctx)
-}
-```
-
-The 1-minute timer is the fallback; `ClearRateLimit` firing `rate-limit-wake`
-wakes waiters early when a call on the same key succeeds.
+> **Design notes (evolution of this loop):**
+> 1. *Determinism.* The cache is process-global mutable state, so it must be touched only
+>    from activity code, never from the workflow — a Temporal determinism requirement.
+> 2. *Single activity.* Check/mark/clear were originally three separate activities, then
+>    consolidated into `DoWebhookRequest` so the common path costs one activity instead
+>    of three.
+> 3. *TTL + early wake.* The cache's TTL is the primary gate: entries self-expire, so
+>    progress never depends on another caller's success. On top of that, a successful call
+>    clears the key and signals its registered waiters (`rate-limit-wake`) so they retry
+>    immediately instead of sleeping out the rest of their window. Accepted race: two
+>    callers waking at the same expiry instant may both probe and both get a 429.
 
 ## `CallWebhookWorkflow` (caller) — async invoke + wait
 
@@ -193,7 +219,8 @@ so both the query value and header value are visible in the webhook.site inspect
 
 - `WebhookWorkflow` unit tests via `testsuite.WorkflowTestSuite` with mocked activities:
   - success path
-  - rate-limited-then-success (including an early wake)
+  - rate-limited-then-success (429, then a successful retry after the wait)
+  - wake signal ends the wait early (retry fires on `rate-limit-wake`, not the full timer)
   - `UserError` fails fast (non-retryable, propagated)
 - Unit test on the error-classification helper (status code -> category).
 

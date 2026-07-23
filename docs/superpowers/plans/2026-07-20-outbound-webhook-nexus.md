@@ -8,6 +8,15 @@
 
 **Tech Stack:** Go, `go.temporal.io/sdk v1.44.0`, `github.com/nexus-rpc/sdk-go v0.6.0`, `go.temporal.io/sdk/temporalnexus`, `net/http`, `github.com/stretchr/testify` for tests.
 
+> **⚠️ Superseded in part — this is a historical build log.** Tasks 4–5 below describe
+> the rate-limit set as three separate activities (`CheckRateLimited`, `MarkRateLimited`,
+> `ClearRateLimit`). After the build, these were consolidated into the single
+> `DoWebhookRequest(ctx, req, checkGate bool, waiterID string)` activity to cut activity
+> cost (~⅔ on the common path); the workflow gates only on the first attempt and re-probes
+> on retries. The **design spec** (`../specs/2026-07-20-outbound-webhook-nexus-design.md`)
+> reflects the current, single-activity design and the shipped code — treat it as
+> authoritative where it differs from the task steps here.
+
 ## Global Constraints
 
 - Module path: `github.com/temporalio/outbound-webhook`

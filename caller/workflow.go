@@ -3,6 +3,8 @@
 package caller
 
 import (
+	"encoding/json"
+
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/temporalio/outbound-webhook/service"
@@ -30,5 +32,14 @@ func CallWebhookWorkflow(ctx workflow.Context, req service.WebhookRequest) (serv
 	if err := fut.Get(ctx, &resp); err != nil {
 		return service.WebhookResponse{}, err
 	}
+
+	// Serialize and log the response (json.Marshal is deterministic, so it's
+	// safe to call from workflow code).
+	respJSON, err := json.Marshal(resp)
+	if err != nil {
+		return service.WebhookResponse{}, err
+	}
+	workflow.GetLogger(ctx).Info("webhook response", "response", string(respJSON))
+
 	return resp, nil
 }

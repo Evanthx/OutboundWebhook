@@ -36,7 +36,7 @@ func main() {
 	w.RegisterNexusService(svc)
 
 	w.RegisterWorkflow(handler.WebhookWorkflow)
-	w.RegisterActivity(handler.NewActivities(c)) // registers all Activities methods
+	w.RegisterActivity(handler.NewActivities(c)) // registers the DoWebhookRequest activity
 
 	if err := w.Run(worker.InterruptCh()); err != nil {
 		log.Fatalln("Unable to start worker", err)

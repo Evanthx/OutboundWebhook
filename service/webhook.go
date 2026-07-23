@@ -9,7 +9,8 @@ const (
 	OpInvokeWebhook = "invoke-webhook"
 	// EndpointName is the Nexus endpoint linking the caller namespace to the handler.
 	EndpointName = "outbound-webhook-endpoint"
-	// WakeSignalName wakes a rate-limited handler workflow early.
+	// WakeSignalName wakes a rate-limited handler workflow early when a concurrent
+	// call on the same key succeeds and clears the cache.
 	WakeSignalName = "rate-limit-wake"
 )
 

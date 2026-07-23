@@ -10,12 +10,15 @@ import (
 	"github.com/temporalio/outbound-webhook/service"
 )
 
-// maxRateLimitAttempts caps how many times the workflow will wait-and-retry a
+// maxRateLimitAttempts caps how many times the workflow waits-and-retries a
 // rate-limited call before giving up with a maintainer-facing error.
 const maxRateLimitAttempts = 10
 
-// WebhookWorkflow performs an outbound HTTP call via activities, classifies
-// failures, and handles rate limiting with a wait loop woken early by signals.
+// WebhookWorkflow performs an outbound HTTP call via the single DoWebhookRequest
+// activity, classifies failures, and handles rate limiting by waiting one window
+// between attempts. The activity's TTL cache throttles all callers to about one
+// call per window; a successful call wakes waiting workflows early via the
+// rate-limit-wake signal so they don't sleep out the rest of their window.
 func WebhookWorkflow(ctx workflow.Context, req service.WebhookRequest) (service.WebhookResponse, error) {
 	ctx = workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 		StartToCloseTimeout: 60 * time.Second,
@@ -28,48 +31,25 @@ func WebhookWorkflow(ctx workflow.Context, req service.WebhookRequest) (service.
 		},
 	})
 	logger := workflow.GetLogger(ctx)
-	key := service.RateLimitKey(req)
 	myID := workflow.GetInfo(ctx).WorkflowExecution.ID
 	wakeCh := workflow.GetSignalChannel(ctx, service.WakeSignalName)
 
-	var a *Activities // nil receiver: used only to reference activity methods by type
+	var a *Activities // nil receiver: used only to reference the activity method by type
 
 	for attempt := 0; attempt < maxRateLimitAttempts; attempt++ {
-		// Consult the gate ONLY before the first attempt: if another caller has
-		// already flagged this key, back off for a window instead of piling on.
-		// After any wait (here, or after our own 429 below) we fall through and
-		// actually re-call the endpoint — otherwise a solo rate-limited caller
-		// would gate on its own mark forever and never re-probe.
-		if attempt == 0 {
-			var limited bool
-			if err := workflow.ExecuteActivity(ctx, a.CheckRateLimited, key).Get(ctx, &limited); err != nil {
-				return service.WebhookResponse{}, err
-			}
-			if limited {
-				// Register as a waiter so a concurrent success can wake us early.
-				if err := workflow.ExecuteActivity(ctx, a.MarkRateLimited, key, myID).Get(ctx, nil); err != nil {
-					return service.WebhookResponse{}, err
-				}
-				waitWithWake(ctx, time.Minute, wakeCh)
-			}
-		}
-
 		var resp service.WebhookResponse
-		err := workflow.ExecuteActivity(ctx, a.DoWebhookRequest, req).Get(ctx, &resp)
+		err := workflow.ExecuteActivity(ctx, a.DoWebhookRequest, req, myID).Get(ctx, &resp)
 		if err == nil {
-			// Success: clear any rate-limit on this key and wake other waiters.
-			_ = workflow.ExecuteActivity(ctx, a.ClearRateLimit, key).Get(ctx, nil)
 			return resp, nil
 		}
 
 		switch errorCategory(err) {
 		case service.CategoryRateLimited:
-			// Record the limit (and register as a waiter), wait a window, then
-			// loop back and re-call the endpoint.
-			if e := workflow.ExecuteActivity(ctx, a.MarkRateLimited, key, myID).Get(ctx, nil); e != nil {
-				return service.WebhookResponse{}, e
-			}
-			waitWithWake(ctx, time.Minute, wakeCh)
+			// Gated by the TTL cache or freshly 429'd. Wait one window, but wake
+			// early if a concurrent success on this key clears the cache. The
+			// entry expires on its own, so the next attempt re-probes the endpoint.
+			logger.Info("webhook is ratelimited, not making a call")
+			waitWithWake(ctx, rateLimitWindow, wakeCh)
 			continue
 		case service.CategoryUserError:
 			logger.Info("webhook failed with user-facing error", "error", err)
@@ -80,15 +60,11 @@ func WebhookWorkflow(ctx workflow.Context, req service.WebhookRequest) (service.
 		}
 	}
 
-	// Exhausted our attempts. Clear our mark so a persistent 429 does not leave
-	// the key stuck-limited and poison future callers, then surface a
-	// maintainer-facing error.
-	_ = workflow.ExecuteActivity(ctx, a.ClearRateLimit, key).Get(ctx, nil)
 	return service.WebhookResponse{}, temporal.NewApplicationError(
 		"rate-limit retries exhausted", service.CategoryTransient)
 }
 
-// waitWithWake sleeps for d, but returns early if a wake signal arrives first.
+// waitWithWake waits up to d, but returns early if a wake signal arrives first.
 func waitWithWake(ctx workflow.Context, d time.Duration, wake workflow.ReceiveChannel) {
 	timerCtx, cancelTimer := workflow.WithCancel(ctx)
 	defer cancelTimer()

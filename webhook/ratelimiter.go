@@ -1,4 +1,4 @@
-package handler
+package webhook
 
 import (
 	"sync"
@@ -6,20 +6,20 @@ import (
 )
 
 // rateLimitWindow is how long a key stays rate-limited after a 429, and the
-// upper bound the workflow waits between attempts. A single live entry blocks all
+// upper bound Execute waits between attempts. A single live entry blocks all
 // callers for this window, so the endpoint is probed at most about once per window.
 const rateLimitWindow = time.Minute
 
-// limiter is an in-process, TTL-based rate-limit cache shared by the handler
-// worker's single activity: a key is "limited" until its entry expires. It also
-// tracks the workflows waiting on each key so a successful call can wake them
-// early. It is intentionally NOT durable and NOT shared across worker processes —
-// see the README for this sample's known limitation.
-
+// limiter is an in-process, TTL-based rate-limit cache shared by the worker's
+// single activity: a key is "limited" until its entry expires. It also tracks the
+// workflows waiting on each key so a successful call can wake them early. It is
+// intentionally NOT durable and NOT shared across worker processes — see the
+// README for this sample's known limitation.
+//
 // Short version - ideally this would be stored in a durable cache. But we still get
 // huge amounts of value with a local cache, and it's simple to implement. We
 // can stick with this, or move to a central durable cache as desired.
-
+//
 // This tracks workers and signals them once the cache is freed up. That might not scale well,
 // how many workflow IDs would we store? So this can change to just having the workers see when
 // the cache is going to free up and wake up five minutes after that (or in a window around then

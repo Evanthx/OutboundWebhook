@@ -1,4 +1,4 @@
-package handler
+package httpactivity
 
 import (
 	"context"
@@ -8,15 +8,16 @@ import (
 	"go.temporal.io/sdk/temporalnexus"
 
 	"github.com/temporalio/outbound-webhook/service"
+	"github.com/temporalio/outbound-webhook/webhook"
 )
 
-// InvokeWebhookOperation exposes WebhookWorkflow as an async Nexus operation.
+// InvokeWebhookOperation exposes OutboundHTTPWorkflow as an async Nexus operation.
 var InvokeWebhookOperation = temporalnexus.NewWorkflowRunOperation(
 	service.OpInvokeWebhook,
-	WebhookWorkflow,
-	func(ctx context.Context, req service.WebhookRequest, opts nexus.StartOperationOptions) (client.StartWorkflowOptions, error) {
+	OutboundHTTPWorkflow,
+	func(ctx context.Context, req webhook.Request, opts nexus.StartOperationOptions) (client.StartWorkflowOptions, error) {
 		// Unique per operation invocation so concurrent calls become distinct
-		// handler workflows (each can independently wait on the rate-limit set).
+		// handler workflows (each can independently wait on the rate-limit cache).
 		return client.StartWorkflowOptions{
 			ID: "webhook-" + opts.RequestID,
 		}, nil

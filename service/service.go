@@ -1,0 +1,16 @@
+// Package service holds the shared Nexus contract names for the outbound-webhook
+// sample: the service, endpoint, and operation names used by both the handler
+// (which registers the operations) and the caller (which invokes them).
+package service
+
+const (
+	// ServiceName is the Nexus service name exposed by the handler.
+	ServiceName = "outbound-webhook-service"
+	// EndpointName is the Nexus endpoint linking the caller namespace to the handler.
+	EndpointName = "outbound-webhook-endpoint"
+
+	// OpInvokeWebhook performs a generic outbound HTTP call.
+	OpInvokeWebhook = "invoke-webhook"
+	// OpGetWeather fetches a weather forecast from weatherapi.com.
+	OpGetWeather = "get-weather"
+)

@@ -24,7 +24,7 @@ func main() {
 	defer c.Close()
 
 	w := worker.New(c, caller.TaskQueue, worker.Options{})
-	w.RegisterWorkflow(caller.CallWebhookWorkflow)
+	w.RegisterWorkflow(caller.CallWorkflow)
 
 	if err := w.Run(worker.InterruptCh()); err != nil {
 		log.Fatalln("Unable to start worker", err)

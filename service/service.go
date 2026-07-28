@@ -13,4 +13,7 @@ const (
 	OpInvokeWebhook = "invoke-webhook"
 	// OpGetWeather fetches a weather forecast from weatherapi.com.
 	OpGetWeather = "get-weather"
+	// OpCallAPI invokes any operation of any generated OpenAPI client via the generic
+	// reflective dispatcher — one operation serves every generated API.
+	OpCallAPI = "call-api"
 )

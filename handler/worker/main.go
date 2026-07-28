@@ -12,6 +12,7 @@ import (
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/worker"
 
+	"github.com/temporalio/outbound-webhook/genericactivity"
 	"github.com/temporalio/outbound-webhook/httpactivity"
 	"github.com/temporalio/outbound-webhook/options"
 	"github.com/temporalio/outbound-webhook/service"
@@ -34,17 +35,26 @@ func main() {
 
 	w := worker.New(c, taskQueue, worker.Options{})
 
+	wc := webhook.New(c)
+
 	svc := nexus.NewService(service.ServiceName)
-	if err := svc.Register(httpactivity.InvokeWebhookOperation, weatheractivity.GetWeatherOperation); err != nil {
+	if err := svc.Register(
+		httpactivity.InvokeWebhookOperation,
+		weatheractivity.GetWeatherOperation,
+		genericactivity.CallAPIOperation,
+	); err != nil {
 		log.Fatalln("Unable to register operations", err)
 	}
 	w.RegisterNexusService(svc)
 
 	w.RegisterWorkflow(httpactivity.OutboundHTTPWorkflow)
 	w.RegisterWorkflow(weatheractivity.WeatherWorkflow)
-	// One shared webhook library instance provides the single DoWebhookRequest
-	// activity used by both workflows (so rate limiting is global across them).
-	w.RegisterActivity(webhook.New(c).DoWebhookRequest)
+	w.RegisterWorkflow(genericactivity.CallAPIWorkflow)
+	// One shared webhook library instance backs the DoWebhookRequest activity (used
+	// by the webhook and weather workflows) and the generic dispatcher's WebhookDoer,
+	// so rate limiting is global across every operation.
+	w.RegisterActivity(wc.DoWebhookRequest)
+	w.RegisterActivity(genericactivity.New(wc).CallAPI)
 
 	if err := w.Run(worker.InterruptCh()); err != nil {
 		log.Fatalln("Unable to start worker", err)

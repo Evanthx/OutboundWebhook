@@ -27,18 +27,60 @@ library; callers make a single call and never re-implement it.
 - **`weatheractivity/`** — `WeatherWorkflow` (one webhook call, then parses the JSON
   inline into a `Weather`), the `get-weather` Nexus operation, and the
   `BuildRequest`/`Parse`/`Weather`/`Input` helpers for weatherapi.com.
+- **`genericactivity/`** — a **fully generic** dispatcher that invokes **any**
+  operation of **any** oapi-codegen-generated client through the webhook library, with
+  **no per-API Go code**. The generator script **`genericactivity/generate.sh`** (see
+  [Generating the OpenAPI clients](#generating-the-openapi-clients)) generates a client
+  for every spec in `openapi/` plus a `generated/registry.gen.go` mapping each API name
+  to its client constructor. `WebhookDoer` implements oapi-codegen's `HttpRequestDoer`
+  (routing each request through the webhook library), and the single `CallAPI` activity
+  uses the registry + reflection to invoke the requested operation. One `CallAPIWorkflow`
+  and one `call-api` Nexus operation serve every API; `GenericRequest{API, Operation,
+  Params}` names the call and `GenericResponse{Status, Body}` returns the raw JSON.
+  `webhook.RunWithRateLimit` provides the shared wait/retry loop. (POC scope: no-param
+  and query-param operations; path params and request bodies aren't handled yet.)
+- **`openapi/`** — the OpenAPI specs the clients are generated from (apis.guru,
+  archive.org, interzoid). All three are generated to prove the generator is generic;
+  only apis.guru is wired into a workflow/op.
 - **`service/`** — the shared Nexus contract names (service, endpoint, operations).
-- **`caller/`** — `CallWorkflow` invokes both operations over Nexus and logs each
+- **`caller/`** — `CallWorkflow` invokes the operations over Nexus and logs each
   JSON response; plus the caller worker and starter.
-- **`handler/worker`** — the handler worker: registers both operations, both
-  workflows, and one shared `webhook.New(c).DoWebhookRequest` activity (so rate
-  limiting is global across both operations).
+- **`handler/worker`** — the handler worker: registers the operations and workflows,
+  and one shared `webhook.New(c)` backing both the `DoWebhookRequest` activity and the
+  generic dispatcher (so rate limiting is global across every operation).
+
+## Generating the OpenAPI clients
+
+The Go client libraries under `genericactivity/generated/` are produced from the
+OpenAPI specs in `openapi/` by the script:
+
+**`genericactivity/generate.sh`**
+
+Run it directly, or via `go generate` (it's wired with `//go:generate` in
+`genericactivity/generate.go`):
+
+```
+bash genericactivity/generate.sh
+# or:
+go generate ./genericactivity/...
+```
+
+For each spec in `openapi/`, the script runs `oapi-codegen` (pinned as a build-time
+tool in `tools.go`, fetched automatically via `go run`) and writes
+`generated/<name>/client.gen.go` (`apisguru`, `archiveorg`, `interzoid`). It then
+writes `generated/registry.gen.go`, which maps each API name to its generated client
+constructor and default server — this is what lets the generic `CallAPI` dispatcher
+find and build a client by name with no per-API code. A small pre-processing step adds
+`x-go-name` to any component parameter whose name collides with a schema of the same
+name (e.g. archive.org's `cursor`/`Cursor`), so real-world specs generate cleanly. The
+generated code is committed, so running the sample needs no generation step —
+regenerate only after changing the specs.
 
 ## Topology
 
 | Role | Namespace | Task queue |
 |---|---|---|
-| Handler (Nexus service `outbound-webhook-service`, ops `invoke-webhook` + `get-weather`) | `webhook-handler-namespace` | `webhook-handler-task-queue` |
+| Handler (Nexus service `outbound-webhook-service`, ops `invoke-webhook` + `get-weather` + `call-api`) | `webhook-handler-namespace` | `webhook-handler-task-queue` |
 | Caller (`CallWorkflow`) | `webhook-caller-namespace` | `webhook-caller-task-queue` |
 
 Linked by the Nexus endpoint `outbound-webhook-endpoint`.
@@ -125,11 +167,20 @@ export WEATHER_API_KEY=<your-weatherapi.com-key>
    go run ./caller/starter -namespace webhook-caller-namespace
    ```
 
-`CallWorkflow` invokes `invoke-webhook` (a GET to
+`CallWorkflow` invokes three operations in turn: `invoke-webhook` (a GET to
 `https://webhook.site/9ed06053-f56d-4f71-8eea-07c8f01f4549` with query
 `source=temporal-nexus` and header `X-Demo-Header: outbound-webhook-sample`, both
-visible in the webhook.site inspector), then `get-weather` (Seattle, 5 days). Each
-JSON response is logged by the **caller worker** (terminal from step 5).
+visible in the webhook.site inspector), then `get-weather` (Seattle, 5 days), then
+`call-api` with `GenericRequest{API:"apisguru", Operation:"GetMetrics"}` (apis.guru
+directory metrics via the generated client + generic dispatcher). Each response is
+logged by the **caller worker** (terminal from step 5).
+
+The generated OpenAPI clients under `genericactivity/generated/` are committed, so
+no generation step is needed to run. To regenerate them after changing the specs in
+`openapi/` (requires `oapi-codegen`, pulled automatically via `go run`):
+```
+go generate ./genericactivity/...
+```
 
 ## Tests
 

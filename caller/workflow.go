@@ -8,6 +8,7 @@ import (
 
 	"go.temporal.io/sdk/workflow"
 
+	"github.com/temporalio/outbound-webhook/genericactivity"
 	"github.com/temporalio/outbound-webhook/service"
 	"github.com/temporalio/outbound-webhook/weatheractivity"
 	"github.com/temporalio/outbound-webhook/webhook"
@@ -48,6 +49,17 @@ func CallWorkflow(ctx workflow.Context) error {
 	}
 	wJSON, _ := json.Marshal(w)
 	logger.Info("weather response", "weather", string(wJSON))
+
+	// 3. apis.guru metrics via a generated OpenAPI client, invoked through the generic
+	// reflective dispatcher — one op serves every generated API, no per-API code,
+	// no API key needed.
+	var metrics genericactivity.GenericResponse
+	if err := c.ExecuteOperation(ctx, service.OpCallAPI,
+		genericactivity.GenericRequest{API: "apisguru", Operation: "GetMetrics"},
+		workflow.NexusOperationOptions{}).Get(ctx, &metrics); err != nil {
+		return err
+	}
+	logger.Info("apis.guru metrics response", "status", metrics.Status, "body", metrics.Body)
 
 	return nil
 }

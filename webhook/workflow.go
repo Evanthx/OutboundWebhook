@@ -20,16 +20,7 @@ const maxRateLimitAttempts = 10
 // about one call per window; a successful call wakes waiting workflows early via
 // the rate-limit-wake signal so they don't sleep out the rest of their window.
 func Execute(ctx workflow.Context, req Request) (Response, error) {
-	ctx = workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
-		StartToCloseTimeout: 60 * time.Second,
-		RetryPolicy: &temporal.RetryPolicy{
-			InitialInterval:    time.Second,
-			BackoffCoefficient: 2.0,
-			MaximumInterval:    30 * time.Second,
-			// RateLimited/UserError activity errors are non-retryable, so only
-			// Transient failures are retried here.
-		},
-	})
+	ctx = withActivityOptions(ctx)
 	logger := workflow.GetLogger(ctx)
 	myID := workflow.GetInfo(ctx).WorkflowExecution.ID
 	wakeCh := workflow.GetSignalChannel(ctx, WakeSignalName)
@@ -65,6 +56,51 @@ func Execute(ctx workflow.Context, req Request) (Response, error) {
 
 	return Response{}, temporal.NewApplicationError(
 		"rate-limit retries exhausted", ErrorRetriable)
+}
+
+// RunWithRateLimit runs an activity call under the library's rate-limit wait/retry
+// loop, so any caller (not just Execute) gets identical rate limiting without
+// reimplementing it. `run` performs one attempt: it should execute the activity
+// that ultimately calls DoWebhookRequest, passing the given waiterID (this
+// workflow's execution ID) so a concurrent success can wake it early. On a
+// RateLimited error, RunWithRateLimit waits one window (woken early by the signal)
+// and retries, up to maxRateLimitAttempts; other errors are surfaced.
+func RunWithRateLimit[O any](ctx workflow.Context, run func(ctx workflow.Context, waiterID string) (O, error)) (O, error) {
+	ctx = withActivityOptions(ctx)
+	logger := workflow.GetLogger(ctx)
+	myID := workflow.GetInfo(ctx).WorkflowExecution.ID
+	wakeCh := workflow.GetSignalChannel(ctx, WakeSignalName)
+
+	var zero O
+	for attempt := 0; attempt < maxRateLimitAttempts; attempt++ {
+		out, err := run(ctx, myID)
+		if err == nil {
+			return out, nil
+		}
+		if errorCategory(err) == ErrorRateLimited {
+			logger.Info("call is ratelimited, waiting for the window")
+			waitWithWake(ctx, rateLimitWindow, wakeCh)
+			continue
+		}
+		// UserError / NonRetriable / Retriable (retries already exhausted) / unknown.
+		logger.Info("call failed", "error", err)
+		return zero, err
+	}
+	return zero, temporal.NewApplicationError("rate-limit retries exhausted", ErrorRetriable)
+}
+
+// withActivityOptions applies the standard activity options for webhook calls:
+// a per-attempt timeout and a retry policy that retries only Retriable errors
+// (RateLimited/UserError/NonRetriable are non-retryable at the activity level).
+func withActivityOptions(ctx workflow.Context) workflow.Context {
+	return workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+		StartToCloseTimeout: 60 * time.Second,
+		RetryPolicy: &temporal.RetryPolicy{
+			InitialInterval:    time.Second,
+			BackoffCoefficient: 2.0,
+			MaximumInterval:    30 * time.Second,
+		},
+	})
 }
 
 // waitWithWake waits up to d, but returns early if a wake signal arrives first.

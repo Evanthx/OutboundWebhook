@@ -1,4 +1,4 @@
-# OutboundWebhook — Nexus web-call sample Implementation Plan
+Th# OutboundWebhook — Nexus web-call sample Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -1157,7 +1157,7 @@ func main() {
 	defer c.Close()
 
 	req := service.WebhookRequest{
-		URL:         "https://webhook.site/9ed06053-f56d-4f71-8eea-07c8f01f4549",
+		URL:         "https://webhook.site/8e222a92-9597-4084-a7ec-924a78f17ec7",
 		Method:      "GET",
 		QueryParams: map[string]string{"source": "temporal-nexus"},
 		Headers:     map[string]string{"X-Demo-Header": "outbound-webhook-sample"},
@@ -1284,7 +1284,7 @@ are signaled.
    go run ./caller/starter -namespace webhook-caller-namespace
    ```
 
-The starter calls `https://webhook.site/9ed06053-f56d-4f71-8eea-07c8f01f4549`
+The starter calls `https://webhook.site/8e222a92-9597-4084-a7ec-924a78f17ec7`
 with query `source=temporal-nexus` and header `X-Demo-Header: outbound-webhook-sample`,
 both visible in the webhook.site inspector.
 

@@ -16,4 +16,6 @@ const (
 	// OpCallAPI invokes any operation of any generated OpenAPI client via the generic
 	// reflective dispatcher — one operation serves every generated API.
 	OpCallAPI = "call-api"
+	// OpWriteKafka publishes a message to a Kafka topic via the local Kafka REST Proxy.
+	OpWriteKafka = "write-kafka"
 )

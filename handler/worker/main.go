@@ -14,6 +14,7 @@ import (
 
 	"github.com/temporalio/outbound-webhook/genericactivity"
 	"github.com/temporalio/outbound-webhook/httpactivity"
+	"github.com/temporalio/outbound-webhook/kafkaactivity"
 	"github.com/temporalio/outbound-webhook/options"
 	"github.com/temporalio/outbound-webhook/service"
 	"github.com/temporalio/outbound-webhook/weatheractivity"
@@ -42,6 +43,7 @@ func main() {
 		httpactivity.InvokeWebhookOperation,
 		weatheractivity.GetWeatherOperation,
 		genericactivity.CallAPIOperation,
+		kafkaactivity.WriteKafkaOperation,
 	); err != nil {
 		log.Fatalln("Unable to register operations", err)
 	}
@@ -50,6 +52,7 @@ func main() {
 	w.RegisterWorkflow(httpactivity.OutboundHTTPWorkflow)
 	w.RegisterWorkflow(weatheractivity.WeatherWorkflow)
 	w.RegisterWorkflow(genericactivity.CallAPIWorkflow)
+	w.RegisterWorkflow(kafkaactivity.WriteKafkaWorkflow)
 	// One shared webhook library instance backs the DoWebhookRequest activity (used
 	// by the webhook and weather workflows) and the generic dispatcher's WebhookDoer,
 	// so rate limiting is global across every operation.

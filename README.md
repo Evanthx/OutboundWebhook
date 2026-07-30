@@ -168,7 +168,7 @@ export WEATHER_API_KEY=<your-weatherapi.com-key>
    ```
 
 `CallWorkflow` invokes three operations in turn: `invoke-webhook` (a GET to
-`https://webhook.site/9ed06053-f56d-4f71-8eea-07c8f01f4549` with query
+`https://webhook.site/8e222a92-9597-4084-a7ec-924a78f17ec7` with query
 `source=temporal-nexus` and header `X-Demo-Header: outbound-webhook-sample`, both
 visible in the webhook.site inspector), then `get-weather` (Seattle, 5 days), then
 `call-api` with `GenericRequest{API:"apisguru", Operation:"GetMetrics"}` (apis.guru

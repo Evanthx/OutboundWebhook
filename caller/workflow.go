@@ -6,9 +6,9 @@ package caller
 import (
 	"encoding/json"
 
+	"github.com/temporalio/outbound-webhook/kafkaactivity"
 	"go.temporal.io/sdk/workflow"
 
-	"github.com/temporalio/outbound-webhook/genericactivity"
 	"github.com/temporalio/outbound-webhook/service"
 	"github.com/temporalio/outbound-webhook/weatheractivity"
 	"github.com/temporalio/outbound-webhook/webhook"
@@ -21,7 +21,7 @@ const TaskQueue = "webhook-caller-task-queue"
 // step: a GET to webhook.site with a query value and a header value, both visible
 // in the webhook.site inspector.
 var demoWebhookRequest = webhook.Request{
-	URL:         "https://webhook.site/9ed06053-f56d-4f71-8eea-07c8f01f4549",
+	URL:         "https://webhook.site/8e222a92-9597-4084-a7ec-924a78f17ec7",
 	Method:      "GET",
 	QueryParams: map[string]string{"source": "temporal-nexus"},
 	Headers:     map[string]string{"X-Demo-Header": "outbound-webhook-sample"},
@@ -50,16 +50,25 @@ func CallWorkflow(ctx workflow.Context) error {
 	wJSON, _ := json.Marshal(w)
 	logger.Info("weather response", "weather", string(wJSON))
 
+	// 3. Write the weather report to Kafka via the local Kafka REST Proxy.
+	var kafkaResult kafkaactivity.Result
+	if err := c.ExecuteOperation(ctx, service.OpWriteKafka,
+		kafkaactivity.Input{Message: string(wJSON), Topic: "test-topic"},
+		workflow.NexusOperationOptions{}).Get(ctx, &kafkaResult); err != nil {
+		return err
+	}
+	logger.Info("kafka write result", "success", kafkaResult.Success, "error", kafkaResult.Error)
+
 	// 3. apis.guru metrics via a generated OpenAPI client, invoked through the generic
 	// reflective dispatcher — one op serves every generated API, no per-API code,
 	// no API key needed.
-	var metrics genericactivity.GenericResponse
-	if err := c.ExecuteOperation(ctx, service.OpCallAPI,
-		genericactivity.GenericRequest{API: "apisguru", Operation: "GetMetrics"},
-		workflow.NexusOperationOptions{}).Get(ctx, &metrics); err != nil {
-		return err
-	}
-	logger.Info("apis.guru metrics response", "status", metrics.Status, "body", metrics.Body)
+	//var metrics genericactivity.GenericResponse
+	//if err := c.ExecuteOperation(ctx, service.OpCallAPI,
+	//	genericactivity.GenericRequest{API: "apisguru", Operation: "GetMetrics"},
+	//	workflow.NexusOperationOptions{}).Get(ctx, &metrics); err != nil {
+	//	return err
+	//}
+	//logger.Info("apis.guru metrics response", "status", metrics.Status, "body", metrics.Body)
 
 	return nil
 }

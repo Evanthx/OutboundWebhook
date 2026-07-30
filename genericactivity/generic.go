@@ -31,10 +31,12 @@ func New(wc *webhook.Client) *Activities { return &Activities{wc: wc} }
 //     struct (query parameters).
 //   - Server optionally overrides the API's default base URL.
 type GenericRequest struct {
-	API       string          `json:"api"`
-	Operation string          `json:"operation"`
-	Params    json.RawMessage `json:"params,omitempty"`
-	Server    string          `json:"server,omitempty"`
+	API          string          `json:"api"`
+	Operation    string          `json:"operation"`
+	Params       json.RawMessage `json:"params,omitempty"`
+	Server       string          `json:"server,omitempty"`
+	APIKeyEnvVar string          `json:"apiKeyEnvVar,omitempty"`
+	APIKeyParam  string          `json:"apiKeyParam,omitempty"`
 }
 
 // GenericResponse is the raw result: the HTTP status and the JSON body exactly as
@@ -62,7 +64,12 @@ func (a *Activities) CallAPI(ctx context.Context, req GenericRequest, waiterID s
 		server = generated.DefaultServers[req.API]
 	}
 
-	client, err := factory(server, &WebhookDoer{wc: a.wc, waiterID: waiterID})
+	client, err := factory(server, &WebhookDoer{
+		wc:           a.wc,
+		waiterID:     waiterID,
+		apiKeyEnvVar: req.APIKeyEnvVar,
+		apiKeyParam:  req.APIKeyParam,
+	})
 	if err != nil {
 		return GenericResponse{}, temporal.NewApplicationErrorWithOptions(
 			fmt.Sprintf("failed to build %q client: %v", req.API, err), webhook.ErrorNonRetriable,
